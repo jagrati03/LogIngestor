@@ -193,5 +193,5 @@ test('batch-size environment configuration is parsed strictly', () => {
   for (const invalid of ['0', '-1', '1.5', 'abc', '1e3', '9007199254740992']) {
     assert.throws(() => readMaxBatchSize(invalid), /positive safe integer/);
   }
-  assert.throws(() => createApp({ apiKey: 'test-secret', maxBatchSize: '100' }), /positive safe integer/);
+  assert.throws(() => createApp({ apiKey: 'test-secret', maxBatchSize: 0 }), /positive safe integer/);
 });
