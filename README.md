@@ -41,17 +41,29 @@ The current implementation writes directly to Elasticsearch using its bulk API. 
 
 ## Run with Docker Compose
 
-From the repository root, create your local environment file:
+From the repository root, create your local environment file if it does not already exist:
 
 ```powershell
-Copy-Item .env.example .env
+if (-not (Test-Path .env)) {
+    Copy-Item .env.example .env
+}
+
 $bytes = New-Object byte[] 32
-[System.Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
+$rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+$rng.GetBytes($bytes)
+$rng.Dispose()
 $apiKey = [Convert]::ToBase64String($bytes)
-(Get-Content .env) -replace '^API_KEY=.*$', "API_KEY=$apiKey" | Set-Content .env
+
+$envText = Get-Content .env -Raw
+if ($envText -match '(?m)^API_KEY=') {
+    $envText = [regex]::Replace($envText, '(?m)^API_KEY=.*$', "API_KEY=$apiKey")
+} else {
+    $envText += "`r`nAPI_KEY=$apiKey`r`n"
+}
+Set-Content -Path .env -Value $envText -Encoding Ascii -NoNewline
 ```
 
-Keep the generated key private. The real `.env` file is ignored by Git and must never be committed or shared.
+This generates a new random key and updates only the `API_KEY` setting. Keep the key private. The real `.env` file is ignored by Git and must never be committed or shared.
 
 Start the services:
 
