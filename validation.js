@@ -25,7 +25,15 @@ function isPlainObject(value) {
   return prototype === Object.prototype || prototype === null;
 }
 
+function validateMaxBatchSize(maxBatchSize) {
+  if (!Number.isSafeInteger(maxBatchSize) || maxBatchSize < 1) {
+    throw new TypeError('MAX_LOGS_PER_REQUEST must be a positive safe integer.');
+  }
+  return maxBatchSize;
+}
+
 function validateLogs(logs, maxBatchSize = 1000) {
+  validateMaxBatchSize(maxBatchSize);
   if (!Array.isArray(logs)) {
     throw new ValidationError('Request body must contain a logs array.');
   }
@@ -65,7 +73,7 @@ function readOptionalString(query, key) {
 function readInteger(query, key, fallback, maximum) {
   const raw = readOptionalString(query, key);
   if (raw === undefined) return fallback;
-  if (!/^\d+$/.test(raw)) {
+  if (!/^\\d+$/.test(raw)) {
     throw new ValidationError(`Query parameter "${key}" must be a non-negative integer.`);
   }
   const value = Number(raw);
@@ -103,5 +111,6 @@ module.exports = {
   ALLOWED_FILTER_FIELDS,
   ValidationError,
   validateLogs,
+  validateMaxBatchSize,
   parseQueryParams,
 };
