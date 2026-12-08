@@ -27,7 +27,7 @@ function createApiKeyMiddleware(apiKey) {
 
 function readMaxBatchSize(rawValue) {
   const value = rawValue === undefined ? '1000' : String(rawValue);
-  if (!/^\\d+$/.test(value)) {
+  if (!/^\d+$/.test(value)) {
     throw new Error('MAX_LOGS_PER_REQUEST must be a positive safe integer.');
   }
   const parsed = Number(value);
