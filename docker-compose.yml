@@ -28,8 +28,9 @@ services:
       LOGS_INDEX: logs
       JSON_BODY_LIMIT: 1mb
       MAX_LOGS_PER_REQUEST: "1000"
+      API_KEY: ${API_KEY:?Set API_KEY in your local .env file}
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     depends_on:
       elasticsearch:
         condition: service_healthy
