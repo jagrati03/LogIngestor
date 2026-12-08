@@ -58,7 +58,9 @@ async function queryLogs(searchText, filterField, filterValue, from = 0, size = 
 }
 
 async function ping() {
-  return esClient.ping({ requestTimeout: 1000 });
+  // The request timeout is configured on the client. Passing it as a ping
+  // parameter is interpreted as an Elasticsearch request option and returns HTTP 400.
+  return esClient.ping();
 }
 
 async function close() {
