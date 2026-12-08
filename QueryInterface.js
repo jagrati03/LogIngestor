@@ -1,4 +1,4 @@
-const { Client } = require('elasticsearch');
+const { Client } = require('@elastic/elasticsearch');
 
 const esClient = new Client({
   node: process.env.ELASTICSEARCH_NODE || 'http://localhost:9200',
@@ -16,22 +16,17 @@ class BulkIndexingError extends Error {
 }
 
 async function storeLogs(logs) {
-  const body = [];
+  const operations = [];
   for (const log of logs) {
-    body.push({ index: { _index: indexName } });
-    body.push(log);
+    operations.push({ index: { _index: indexName } });
+    operations.push(log);
   }
 
-  const response = await esClient.bulk({ body, refresh: false });
-  const result = response && response.body ? response.body : response;
-
-  if (result && result.errors) {
-    const failedItems = (result.items || [])
-      .filter((item) => {
-        const operation = item.index || item.create || item.update || item.delete;
-        return operation && operation.error;
-      })
-      .map((item) => item.index || item.create || item.update || item.delete);
+  const response = await esClient.bulk({ operations, refresh: false });
+  if (response.errors) {
+    const failedItems = (response.items || [])
+      .map((item) => item.index || item.create || item.update || item.delete)
+      .filter((item) => item && item.error);
     throw new BulkIndexingError(failedItems);
   }
 
@@ -42,9 +37,7 @@ async function queryLogs(searchText, filterField, filterValue, from = 0, size = 
   const must = [];
   const filter = [];
 
-  if (searchText) {
-    must.push({ match: { message: searchText } });
-  }
+  if (searchText) must.push({ match: { message: searchText } });
   if (filterField !== undefined && filterValue !== undefined) {
     filter.push({ term: { [filterField]: filterValue } });
   }
@@ -57,13 +50,11 @@ async function queryLogs(searchText, filterField, filterValue, from = 0, size = 
     index: indexName,
     from,
     size,
-    body: {
-      query,
-      sort: [{ timestamp: { order: 'desc', unmapped_type: 'date' } }],
-    },
+    query,
+    sort: [{ timestamp: { order: 'desc', unmapped_type: 'date' } }],
   });
-  const result = response && response.body ? response.body : response;
-  return result.hits.hits.map((hit) => hit._source);
+
+  return response.hits.hits.map((hit) => hit._source);
 }
 
 async function ping() {
