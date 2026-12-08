@@ -1,11 +1,36 @@
+const crypto = require('node:crypto');
 const express = require('express');
 const { storeLogs, queryLogs, ping } = require('./QueryInterface');
 const { ValidationError, validateLogs, parseQueryParams } = require('./validation');
+
+function createApiKeyMiddleware(apiKey) {
+  return (req, res, next) => {
+    if (!apiKey) {
+      return res.status(503).json({ error: 'API authentication is not configured.' });
+    }
+
+    const authorization = req.get('authorization') || '';
+    const match = /^Bearer (.+)$/i.exec(authorization);
+    if (!match) {
+      return res.status(401).json({ error: 'A valid API key is required.' });
+    }
+
+    const suppliedDigest = crypto.createHash('sha256').update(match[1]).digest();
+    const expectedDigest = crypto.createHash('sha256').update(apiKey).digest();
+    if (!crypto.timingSafeEqual(suppliedDigest, expectedDigest)) {
+      return res.status(401).json({ error: 'A valid API key is required.' });
+    }
+
+    return next();
+  };
+}
 
 function createApp(dependencies = {}) {
   const saveLogs = dependencies.storeLogs || storeLogs;
   const searchLogs = dependencies.queryLogs || queryLogs;
   const checkSearchEngine = dependencies.ping || ping;
+  const apiKey = dependencies.apiKey !== undefined ? dependencies.apiKey : process.env.API_KEY;
+  const authenticate = createApiKeyMiddleware(apiKey);
   const app = express();
 
   app.disable('x-powered-by');
@@ -30,7 +55,7 @@ function createApp(dependencies = {}) {
   });
 
   // Existing contract retained: POST /ingest with { logs: [...] }.
-  app.post('/ingest', async (req, res) => {
+  app.post('/ingest', authenticate, async (req, res) => {
     try {
       const maxBatchSize = Number.parseInt(process.env.MAX_LOGS_PER_REQUEST || '1000', 10);
       const logs = validateLogs(req.body && req.body.logs, maxBatchSize);
@@ -47,7 +72,7 @@ function createApp(dependencies = {}) {
 
   // Existing contract retained: GET /query returns an array of log documents.
   // Optional from/size parameters add bounded pagination without breaking old clients.
-  app.get('/query', async (req, res) => {
+  app.get('/query', authenticate, async (req, res) => {
     try {
       const params = parseQueryParams(req.query);
       const results = await searchLogs(
