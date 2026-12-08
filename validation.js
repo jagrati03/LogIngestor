@@ -73,7 +73,7 @@ function readOptionalString(query, key) {
 function readInteger(query, key, fallback, maximum) {
   const raw = readOptionalString(query, key);
   if (raw === undefined) return fallback;
-  if (!/^\\d+$/.test(raw)) {
+  if (!/^\d+$/.test(raw)) {
     throw new ValidationError(`Query parameter "${key}" must be a non-negative integer.`);
   }
   const value = Number(raw);
