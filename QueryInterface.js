@@ -1,73 +1,77 @@
 const { Client } = require('elasticsearch');
 
-// https://username:password@localhost:9200
-// username & password should ideally come from env variables.
-// const esClient = new Client({ node: 'https://elastic:1Wr32oPjsmpLOha1h22=@localhost:9200' }); // Update with relevant Elasticsearch server URL
+const esClient = new Client({
+  node: process.env.ELASTICSEARCH_NODE || 'http://localhost:9200',
+  requestTimeout: Number.parseInt(process.env.ELASTICSEARCH_REQUEST_TIMEOUT_MS || '30000', 10),
+  maxRetries: 2,
+});
+const indexName = process.env.LOGS_INDEX || 'logs';
 
-// const esClient = new Client({
-//   node: 'https://localhost:9200',
-//   auth: { username: 'elastic',
-//   password: '1Wr32oPjsmpLOha1h22=' },
-//   // the fingerprint (SHA256) of the CA certificate that is used to sign
-//   // the certificate that the Elasticsearch node presents for TLS.
-//   caFingerprint: '2927601a90e7d94e777b2b62fa22fcb92804deaa7b4799cc32579f820c1903d4',
-//   tls: {
-//     // might be required if it's a self-signed certificate
-//     rejectUnauthorized: false
-//   }
-// });
-
-const esClient = new Client({ node: 'http://localhost:9200' });
-
-// Function to store logs
-async function storeLogs(logs) {
-  const bulkBody = [];
-  logs.forEach((log) => {
-    bulkBody.push({ index: { _index: 'logs' } });
-    bulkBody.push(log);
-  });
-
-  // console.log("BulkBody...");
-  // console.log(bulkBody);
-  await esClient.bulk({ body: bulkBody });
+class BulkIndexingError extends Error {
+  constructor(failedItems) {
+    super(`Elasticsearch rejected ${failedItems.length} log document(s) during bulk indexing.`);
+    this.name = 'BulkIndexingError';
+    this.failedItems = failedItems.slice(0, 5);
+  }
 }
 
-// Function to query logs based on parameters
-async function queryLogs(searchText, filterField, filterValue) {
-  const query = {
-    bool: {
-      must: [],
-    },
-  };
+async function storeLogs(logs) {
+  const body = [];
+  for (const log of logs) {
+    body.push({ index: { _index: indexName } });
+    body.push(log);
+  }
+
+  const response = await esClient.bulk({ body, refresh: false });
+  const result = response && response.body ? response.body : response;
+
+  if (result && result.errors) {
+    const failedItems = (result.items || [])
+      .filter((item) => {
+        const operation = item.index || item.create || item.update || item.delete;
+        return operation && operation.error;
+      })
+      .map((item) => item.index || item.create || item.update || item.delete);
+    throw new BulkIndexingError(failedItems);
+  }
+
+  return { ingested: logs.length };
+}
+
+async function queryLogs(searchText, filterField, filterValue, from = 0, size = 50) {
+  const must = [];
+  const filter = [];
 
   if (searchText) {
-    query.bool.must.push({ match: { message: searchText } });
+    must.push({ match: { message: searchText } });
+  }
+  if (filterField !== undefined && filterValue !== undefined) {
+    filter.push({ term: { [filterField]: filterValue } });
   }
 
-  if (filterField && filterValue) {
-    query.bool.must.push({ term: { [filterField]: filterValue } });
-  }
+  const query = must.length === 0 && filter.length === 0
+    ? { match_all: {} }
+    : { bool: { must, filter } };
 
-  
-  try {
-    const response = await esClient.search({
-      index: 'logs',
-      body: {
-        query,
-      },
-    });
-
-    // console.log("Query Payload...");
-    // console.log(JSON.stringify(query, null, 2));
-
-    // console.log("Response Body...");
-    // console.log(JSON.stringify(response, null, 2));
-
-    return response.hits.hits.map((hit) => hit._source);
-  } catch (error) {
-    console.error('Error querying logs:', error);
-    return []; // Return an empty array or handle the error accordingly
-  }
+  const response = await esClient.search({
+    index: indexName,
+    from,
+    size,
+    body: {
+      query,
+      sort: [{ timestamp: { order: 'desc', unmapped_type: 'date' } }],
+    },
+  });
+  const result = response && response.body ? response.body : response;
+  return result.hits.hits.map((hit) => hit._source);
 }
 
-module.exports = {storeLogs, queryLogs};
+async function ping() {
+  return esClient.ping({ requestTimeout: 1000 });
+}
+
+async function close() {
+  return esClient.close();
+}
+
+module.exports = { storeLogs, queryLogs, ping, close, BulkIndexingError };

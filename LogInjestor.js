@@ -1,50 +1,41 @@
-const express = require('express');
-const bodyParser = require('body-parser');
-const {storeLogs, queryLogs} = require('./QueryInterface')
-const app = express();
-const port = 3000;
+const { createApp } = require('./app');
+const { close } = require('./QueryInterface');
 
+const port = Number.parseInt(process.env.PORT || '3000', 10);
 
-// Use bodyParser to parse JSON requests
-app.use(bodyParser.json());
+function startServer() {
+  const app = createApp();
+  const server = app.listen(port, () => {
+    console.log(`Log Ingestor listening on port ${port}`);
+  });
 
-// Endpoint for log ingestion
-app.post('/ingest', async(req, res) => {
-  try {
-    // Extract logs from the request body
-    const logs = req.body.logs;
+  let shuttingDown = false;
+  const shutdown = (signal) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`${signal} received. Shutting down gracefully...`);
 
-    // Process and store logs
-    await storeLogs(logs);
+    server.close(async (error) => {
+      try {
+        await close();
+      } catch (closeError) {
+        console.error('Error closing Elasticsearch client:', closeError);
+      }
+      if (error) {
+        console.error('Error closing HTTP server:', error);
+        process.exitCode = 1;
+      }
+    });
+  };
 
-    res.status(200).send('Logs ingested successfully.');
-  } catch (error) {
-    console.error('Error ingesting logs:', error);
-    res.status(500).send('Internal Server Error');
-  }
-});
+  process.once('SIGINT', () => shutdown('SIGINT'));
+  process.once('SIGTERM', () => shutdown('SIGTERM'));
 
+  return server;
+}
 
+if (require.main === module) {
+  startServer();
+}
 
-// Endpoint for querying logs
-app.get('/query', async(req, res) => {
-  try {
-    // Extract query parameters from the request
-    const searchText = req.query.searchText;
-    const filterField = req.query.filterField;
-    const filterValue = req.query.filterValue;
-
-    // Query logs based on parameters
-    const result = await queryLogs(searchText, filterField, filterValue);
-
-    res.status(200).json(result);
-  } catch (error) {
-    console.error('Error querying logs:', error);
-    res.status(500).send('Internal Server Error');
-  }
-});
-
-// Start the HTTP server
-app.listen(port, () => {
-  console.log(`Log Ingestor listening at http://localhost:${port}`);
-});
+module.exports = { startServer };
