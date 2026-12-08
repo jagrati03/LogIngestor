@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const {
   ValidationError,
   validateLogs,
+  validateMaxBatchSize,
   parseQueryParams,
 } = require('../validation');
 
@@ -21,6 +22,14 @@ test('rejects malformed log documents and timestamps', () => {
   assert.throws(() => validateLogs(['not-an-object']), /must be a JSON object/);
   assert.throws(() => validateLogs([{ message: 42 }]), /message must be a string/);
   assert.throws(() => validateLogs([{ timestamp: 'not-a-date' }]), /valid date string/);
+});
+
+test('validates configured ingestion batch limits as positive safe integers', () => {
+  assert.equal(validateMaxBatchSize(1000), 1000);
+  for (const invalid of [0, -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, '100']) {
+    assert.throws(() => validateMaxBatchSize(invalid), /positive safe integer/);
+  }
+  assert.throws(() => validateLogs([{ message: 'x' }], 0), /positive safe integer/);
 });
 
 test('keeps legacy query parameters and applies safe pagination defaults', () => {
