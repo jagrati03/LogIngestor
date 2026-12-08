@@ -39,7 +39,12 @@ async function queryLogs(searchText, filterField, filterValue, from = 0, size = 
 
   if (searchText) must.push({ match: { message: searchText } });
   if (filterField !== undefined && filterValue !== undefined) {
-    filter.push({ term: { [filterField]: filterValue } });
+    // String fields are dynamically mapped as text with a keyword subfield.
+    // Use that subfield for exact matches; date fields must be queried directly.
+    const exactMatchField = filterField === 'timestamp'
+      ? filterField
+      : `${filterField}.keyword`;
+    filter.push({ term: { [exactMatchField]: filterValue } });
   }
 
   const query = must.length === 0 && filter.length === 0
