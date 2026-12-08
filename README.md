@@ -6,6 +6,7 @@ A Node.js HTTP API for ingesting structured application logs into Elasticsearch 
 
 - HTTP log ingestion on port `3000` by default.
 - Elasticsearch bulk indexing.
+- API-key authentication for ingestion and query endpoints.
 - Request validation and bounded batch sizes.
 - Search by message and exact-match field filters.
 - Bounded pagination through `from` and `size`.
@@ -16,22 +17,22 @@ A Node.js HTTP API for ingesting structured application logs into Elasticsearch 
 ## Architecture
 
 ```text
-Log producers
+Local log producers
     |
     v
-Express API (:3000)
-    |-- POST /ingest
-    |-- GET  /query
-    |-- GET  /health
+Express API (127.0.0.1:3000)
+    |-- POST /ingest (Bearer API key)
+    |-- GET  /query  (Bearer API key)
+    |-- GET  /health (local, unauthenticated)
     |
     v
-Elasticsearch (:9200)
+Elasticsearch (127.0.0.1:9200 on host)
     |
     v
 logs index
 ```
 
-The current implementation writes directly to Elasticsearch using its bulk API. A durable queue and independently scaled ingestion workers are planned future improvements; they are not part of the current release.
+The current implementation writes directly to Elasticsearch using its bulk API. A durable queue and independently scaled ingestion workers are planned future improvements.
 
 ## Requirements
 
@@ -40,19 +41,42 @@ The current implementation writes directly to Elasticsearch using its bulk API. 
 
 ## Run with Docker Compose
 
-From the repository root:
+From the repository root, create your local environment file:
 
-```bash
-docker compose up --build
+```powershell
+Copy-Item .env.example .env
+$bytes = New-Object byte[] 32
+[System.Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
+$apiKey = [Convert]::ToBase64String($bytes)
+(Get-Content .env) -replace '^API_KEY=.*$', "API_KEY=$apiKey" | Set-Content .env
 ```
 
-The API is available at `http://localhost:3000`; Elasticsearch is available locally at `http://localhost:9200`.
+Keep the generated key private. The real `.env` file is ignored by Git and must never be committed or shared.
 
-Check readiness:
+Start the services:
 
 ```bash
-curl http://localhost:3000/health
+docker compose up --build -d
 ```
+
+The API is available only on this computer at `http://127.0.0.1:3000`; Elasticsearch is available locally at `http://127.0.0.1:9200`. Both published ports are bound to loopback, not the computer's network interfaces.
+
+Check readiness (no API key required):
+
+```bash
+curl http://127.0.0.1:3000/health
+```
+
+### Authenticate API requests
+
+Send the key in the HTTP Authorization header:
+
+```bash
+curl http://127.0.0.1:3000/query \
+  -H "Authorization: Bearer YOUR_API_KEY"
+```
+
+For ingestion, use the same header with the existing `POST /ingest` request. The JSON request and response formats are unchanged.
 
 Stop the services:
 
@@ -66,17 +90,17 @@ To remove the local Elasticsearch data volume as well (this permanently deletes 
 docker compose down -v
 ```
 
-**Local development note:** Compose disables Elasticsearch security for a convenient local-only setup and binds Elasticsearch to loopback. Do not expose this configuration to an untrusted network or use it as a production security configuration. Production deployments must enable Elasticsearch security, configure TLS and credentials, and store secrets outside source control.
+**Security scope:** This Compose setup is intentionally for single-computer local development. Elasticsearch security is disabled inside the Compose network, but its host port is loopback-only. The API is also loopback-only and requires an API key for data operations. Do not expose these containers through a reverse proxy, port forwarding, or a changed host binding without implementing production-grade Elasticsearch security, TLS, network controls and credential management.
 
 ## Run the API locally
 
-Start Elasticsearch separately, then:
+Start Elasticsearch separately, then install dependencies:
 
 ```bash
 npm install
 ```
 
-Copy `.env.example` to `.env` and configure `ELASTICSEARCH_NODE` if Elasticsearch is not running on localhost.
+Set the environment variables from `.env.example` in your shell or runtime. The application does not automatically load `.env` when started directly with Node.js. For local non-Docker runs, set `API_KEY` and `ELASTICSEARCH_NODE` in the process environment before starting:
 
 ```bash
 npm start
@@ -113,14 +137,6 @@ The existing request contract is retained:
 }
 ```
 
-Example:
-
-```bash
-curl -X POST http://localhost:3000/ingest \
-  -H "Content-Type: application/json" \
-  -d '{"logs":[{"level":"error","message":"Failed to connect to DB","resourceId":"server-1234","timestamp":"2023-09-15T08:00:00Z"}]}'
-```
-
 Successful requests return `Logs ingested successfully.`. Invalid payloads return a 4xx response. The default maximum is 1,000 logs per request and can be changed with `MAX_LOGS_PER_REQUEST`.
 
 ### GET /query
@@ -137,17 +153,11 @@ Pagination is optional:
 - `from`: zero-based result offset (default `0`).
 - `size`: page size (default `50`, maximum `100`).
 
-Example:
-
-```bash
-curl "http://localhost:3000/query?searchText=Failed%20to%20connect&filterField=level&filterValue=error&from=0&size=25"
-```
-
-The endpoint returns an array of matching log documents, preserving the existing response shape.
+Both data endpoints require `Authorization: Bearer <API_KEY>`. Requests without a valid key receive HTTP 401. If no API key is configured, data endpoints fail closed with HTTP 503.
 
 ### GET /health
 
-Returns HTTP 200 when Elasticsearch is reachable, or HTTP 503 when it is unavailable.
+Returns HTTP 200 when Elasticsearch is reachable, or HTTP 503 when it is unavailable. This endpoint is unauthenticated for the local Docker health check.
 
 ## Configuration
 
@@ -156,6 +166,7 @@ See `.env.example` for supported environment variables:
 | Variable | Default | Purpose |
 |---|---|---|
 | `PORT` | `3000` | HTTP API port |
+| `API_KEY` | Required for data endpoints | Private API bearer token |
 | `ELASTICSEARCH_NODE` | `http://localhost:9200` | Elasticsearch URL |
 | `ELASTICSEARCH_REQUEST_TIMEOUT_MS` | `30000` | Elasticsearch request timeout |
 | `LOGS_INDEX` | `logs` | Elasticsearch index |
@@ -164,12 +175,14 @@ See `.env.example` for supported environment variables:
 
 ## Development status
 
-This repository is being modernized incrementally. Current work focuses on a reliable API foundation, Elasticsearch client migration, local container orchestration, and automated checks.
+This repository is being modernized incrementally. Current work focuses on a reliable API foundation, Elasticsearch client migration, local container orchestration, automated checks and local API authentication.
 
-Planned work includes stronger authentication and authorization, TLS and secret management, durable asynchronous ingestion, dead-letter handling, richer multi-filter and date-range search, integration/load testing, observability, and production deployment guidance.
+Planned work includes durable asynchronous ingestion, dead-letter handling, richer multi-filter and date-range search, integration/load testing, observability, and production deployment guidance.
 
 ## Security
 
 - Never commit `.env` files, passwords, API keys, or Elasticsearch credentials.
-- The Compose configuration is for local development only.
-- Before production use, deploy behind a trusted network boundary, enable TLS and Elasticsearch authentication, add API authentication and rate limiting, and define retention and backup policies.
+- The Compose configuration binds published service ports to loopback only.
+- Ingestion and query endpoints require a bearer API key.
+- The health endpoint is unauthenticated for local container monitoring.
+- This is a local-development security baseline, not a production deployment configuration.
