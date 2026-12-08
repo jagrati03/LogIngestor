@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createApp } = require('../app');
+const { createApp, readMaxBatchSize } = require('../app');
 
 async function withServer(app, callback) {
   const server = app.listen(0, '127.0.0.1');
@@ -34,6 +34,51 @@ test('query endpoint rejects requests without a valid API key', async () => {
       headers: { Authorization: 'Bearer incorrect-secret' },
     });
     assert.equal(invalid.status, 401);
+  });
+});
+
+test('authentication runs before JSON parsing on protected endpoints', async () => {
+  const app = createApp({ apiKey: 'test-secret', ping: async () => true });
+  await withServer(app, async (baseUrl) => {
+    const response = await fetch(`${baseUrl}/ingest`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{"logs":',
+    });
+    assert.equal(response.status, 401);
+    assert.deepEqual(await response.json(), { error: 'A valid API key is required.' });
+  });
+});
+
+test('authorized malformed JSON receives a controlled 400 response', async () => {
+  const app = createApp({ apiKey: 'test-secret', ping: async () => true });
+  await withServer(app, async (baseUrl) => {
+    const response = await fetch(`${baseUrl}/ingest`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer test-secret',
+      },
+      body: '{"logs":',
+    });
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { error: 'Request body must contain valid JSON.' });
+  });
+});
+
+test('oversized authorized request receives a controlled 413 response', async () => {
+  const app = createApp({ apiKey: 'test-secret', ping: async () => true });
+  await withServer(app, async (baseUrl) => {
+    const response = await fetch(`${baseUrl}/ingest`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer test-secret',
+      },
+      body: JSON.stringify({ logs: [{ message: 'x'.repeat(1024 * 1024 + 100) }] }),
+    });
+    assert.equal(response.status, 413);
+    assert.deepEqual(await response.json(), { error: 'Request body is too large.' });
   });
 });
 
@@ -83,6 +128,34 @@ test('ingest endpoint requires a valid API key before processing payloads', asyn
   });
 });
 
+test('ingest and query return controlled errors when their storage operations fail', async () => {
+  const app = createApp({
+    apiKey: 'test-secret',
+    ping: async () => true,
+    storeLogs: async () => { throw new Error('private storage detail'); },
+    queryLogs: async () => { throw new Error('private search detail'); },
+  });
+  await withServer(app, async (baseUrl) => {
+    const headers = {
+      Authorization: 'Bearer test-secret',
+      'Content-Type': 'application/json',
+    };
+    const ingest = await fetch(`${baseUrl}/ingest`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ logs: [{ message: 'test' }] }),
+    });
+    assert.equal(ingest.status, 500);
+    assert.deepEqual(await ingest.json(), { error: 'Unable to ingest logs.' });
+
+    const query = await fetch(`${baseUrl}/query`, {
+      headers: { Authorization: 'Bearer test-secret' },
+    });
+    assert.equal(query.status, 503);
+    assert.deepEqual(await query.json(), { error: 'Log search is temporarily unavailable.' });
+  });
+});
+
 test('data endpoints fail closed when API key is not configured', async () => {
   const app = createApp({
     apiKey: '',
@@ -112,4 +185,13 @@ test('health endpoint remains available without API authentication', async () =>
       dependencies: { elasticsearch: 'available' },
     });
   });
+});
+
+test('batch-size environment configuration is parsed strictly', () => {
+  assert.equal(readMaxBatchSize(undefined), 1000);
+  assert.equal(readMaxBatchSize('250'), 250);
+  for (const invalid of ['0', '-1', '1.5', 'abc', '1e3', '9007199254740992']) {
+    assert.throws(() => readMaxBatchSize(invalid), /positive safe integer/);
+  }
+  assert.throws(() => createApp({ apiKey: 'test-secret', maxBatchSize: '100' }), /positive safe integer/);
 });
