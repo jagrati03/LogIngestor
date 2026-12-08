@@ -1,7 +1,7 @@
 const crypto = require('node:crypto');
 const express = require('express');
 const { storeLogs, queryLogs, ping } = require('./QueryInterface');
-const { ValidationError, validateLogs, parseQueryParams } = require('./validation');
+const { ValidationError, validateLogs, validateMaxBatchSize, parseQueryParams } = require('./validation');
 
 function createApiKeyMiddleware(apiKey) {
   return (req, res, next) => {
@@ -25,11 +25,23 @@ function createApiKeyMiddleware(apiKey) {
   };
 }
 
+function readMaxBatchSize(rawValue) {
+  const value = rawValue === undefined ? '1000' : String(rawValue);
+  if (!/^\\d+$/.test(value)) {
+    throw new Error('MAX_LOGS_PER_REQUEST must be a positive safe integer.');
+  }
+  const parsed = Number(value);
+  return validateMaxBatchSize(parsed);
+}
+
 function createApp(dependencies = {}) {
   const saveLogs = dependencies.storeLogs || storeLogs;
   const searchLogs = dependencies.queryLogs || queryLogs;
   const checkSearchEngine = dependencies.ping || ping;
   const apiKey = dependencies.apiKey !== undefined ? dependencies.apiKey : process.env.API_KEY;
+  const maxBatchSize = readMaxBatchSize(
+    dependencies.maxBatchSize !== undefined ? dependencies.maxBatchSize : process.env.MAX_LOGS_PER_REQUEST
+  );
   const authenticate = createApiKeyMiddleware(apiKey);
   const app = express();
 
@@ -40,6 +52,11 @@ function createApp(dependencies = {}) {
     res.setHeader('Referrer-Policy', 'no-referrer');
     next();
   });
+
+  // Authenticate data endpoints before parsing request bodies.
+  app.use('/ingest', authenticate);
+  app.use('/query', authenticate);
+
   app.use(express.json({
     limit: process.env.JSON_BODY_LIMIT || '1mb',
     strict: true,
@@ -55,9 +72,8 @@ function createApp(dependencies = {}) {
   });
 
   // Existing contract retained: POST /ingest with { logs: [...] }.
-  app.post('/ingest', authenticate, async (req, res) => {
+  app.post('/ingest', async (req, res) => {
     try {
-      const maxBatchSize = Number.parseInt(process.env.MAX_LOGS_PER_REQUEST || '1000', 10);
       const logs = validateLogs(req.body && req.body.logs, maxBatchSize);
       await saveLogs(logs);
       res.status(200).send('Logs ingested successfully.');
@@ -72,7 +88,7 @@ function createApp(dependencies = {}) {
 
   // Existing contract retained: GET /query returns an array of log documents.
   // Optional from/size parameters add bounded pagination without breaking old clients.
-  app.get('/query', authenticate, async (req, res) => {
+  app.get('/query', async (req, res) => {
     try {
       const params = parseQueryParams(req.query);
       const results = await searchLogs(
@@ -111,4 +127,4 @@ function createApp(dependencies = {}) {
   return app;
 }
 
-module.exports = { createApp };
+module.exports = { createApp, readMaxBatchSize };
