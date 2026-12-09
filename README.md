@@ -104,6 +104,45 @@ docker compose down -v
 
 **Security scope:** This Compose setup is intentionally for single-computer local development. Elasticsearch security is disabled inside the Compose network, but its host port is loopback-only. The API is also loopback-only and requires an API key for data operations. Do not expose these containers through a reverse proxy, port forwarding, or a changed host binding without implementing production-grade Elasticsearch security, TLS, network controls and credential management.
 
+## Elasticsearch backup and restore (PowerShell)
+
+The Compose configuration mounts the repository's local `backups` directory into Elasticsearch as a filesystem snapshot location. Snapshot files are local data and are excluded from Git; do not commit them.
+
+Recreate the containers so the new snapshot mount and Elasticsearch repository path take effect:
+
+```powershell
+docker compose up -d --force-recreate elasticsearch
+docker compose ps
+```
+
+Create a snapshot of the `logs` index:
+
+```powershell
+.\scripts\backup-elasticsearch.ps1
+```
+
+The script registers the filesystem repository and creates a timestamped snapshot. Successful output reports the snapshot name and state. Snapshot files are written under `backups\` on the host. Copy that folder to a separate, protected drive or backup destination for disaster recovery; a snapshot stored only on the same computer is not protection against disk failure.
+
+List available snapshots:
+
+```powershell
+Invoke-RestMethod "http://localhost:9200/_snapshot/local_file_backups/_all?pretty"
+```
+
+To test a restore without replacing the live `logs` index, pass the snapshot name to:
+
+```powershell
+.\scripts\restore-elasticsearch.ps1 -SnapshotName "logs-YYYYMMDD-HHMMSS"
+```
+
+The restore script renames the snapshot's `logs` index to `restored_logs` and refuses to overwrite an existing `restored_logs` index. Verify the restored document count:
+
+```powershell
+Invoke-RestMethod "http://localhost:9200/restored_logs/_count"
+```
+
+This is a non-destructive restore test; it does not switch the application to the restored index. Do not delete the live data volume as part of backup or restore testing. Elasticsearch snapshots are the supported backup method; do not copy the live data directory or Docker volume while Elasticsearch is running.
+
 ## Run the API locally
 
 Start Elasticsearch separately, then install dependencies:
