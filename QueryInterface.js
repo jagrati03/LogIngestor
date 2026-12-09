@@ -1,73 +1,83 @@
-const { Client } = require('elasticsearch');
+const { Client } = require('@elastic/elasticsearch');
 
-// https://username:password@localhost:9200
-// username & password should ideally come from env variables.
-// const esClient = new Client({ node: 'https://elastic:1Wr32oPjsmpLOha1h22=@localhost:9200' }); // Update with relevant Elasticsearch server URL
+const indexName = process.env.LOGS_INDEX || 'logs';
 
-// const esClient = new Client({
-//   node: 'https://localhost:9200',
-//   auth: { username: 'elastic',
-//   password: '1Wr32oPjsmpLOha1h22=' },
-//   // the fingerprint (SHA256) of the CA certificate that is used to sign
-//   // the certificate that the Elasticsearch node presents for TLS.
-//   caFingerprint: '2927601a90e7d94e777b2b62fa22fcb92804deaa7b4799cc32579f820c1903d4',
-//   tls: {
-//     // might be required if it's a self-signed certificate
-//     rejectUnauthorized: false
-//   }
-// });
-
-const esClient = new Client({ node: 'http://localhost:9200' });
-
-// Function to store logs
-async function storeLogs(logs) {
-  const bulkBody = [];
-  logs.forEach((log) => {
-    bulkBody.push({ index: { _index: 'logs' } });
-    bulkBody.push(log);
-  });
-
-  // console.log("BulkBody...");
-  // console.log(bulkBody);
-  await esClient.bulk({ body: bulkBody });
+class BulkIndexingError extends Error {
+  constructor(failedItems) {
+    super(`Elasticsearch rejected ${failedItems.length} log document(s) during bulk indexing.`);
+    this.name = 'BulkIndexingError';
+    this.failedItems = failedItems.slice(0, 5);
+  }
 }
 
-// Function to query logs based on parameters
-async function queryLogs(searchText, filterField, filterValue) {
-  const query = {
-    bool: {
-      must: [],
-    },
-  };
+function createQueryInterface(client, targetIndex = indexName) {
+  async function storeLogs(logs) {
+    const operations = [];
+    for (const log of logs) {
+      operations.push({ index: { _index: targetIndex } });
+      operations.push(log);
+    }
 
-  if (searchText) {
-    query.bool.must.push({ match: { message: searchText } });
+    const response = await client.bulk({ operations, refresh: false });
+    if (response.errors) {
+      const failedItems = (response.items || [])
+        .map((item) => item.index || item.create || item.update || item.delete)
+        .filter((item) => item && item.error);
+      throw new BulkIndexingError(failedItems);
+    }
+
+    return { ingested: logs.length };
   }
 
-  if (filterField && filterValue) {
-    query.bool.must.push({ term: { [filterField]: filterValue } });
-  }
+  async function queryLogs(searchText, filterField, filterValue, from = 0, size = 50) {
+    const must = [];
+    const filter = [];
 
-  
-  try {
-    const response = await esClient.search({
-      index: 'logs',
-      body: {
-        query,
-      },
+    if (searchText) must.push({ match: { message: searchText } });
+    if (filterField !== undefined && filterValue !== undefined) {
+      // String fields are dynamically mapped as text with a keyword subfield.
+      // Use that subfield for exact matches; date fields must be queried directly.
+      const exactMatchField = filterField === 'timestamp'
+        ? filterField
+        : `${filterField}.keyword`;
+      filter.push({ term: { [exactMatchField]: filterValue } });
+    }
+
+    const query = must.length === 0 && filter.length === 0
+      ? { match_all: {} }
+      : { bool: { must, filter } };
+
+    const response = await client.search({
+      index: targetIndex,
+      from,
+      size,
+      query,
+      sort: [{ timestamp: { order: 'desc', unmapped_type: 'date' } }],
     });
 
-    // console.log("Query Payload...");
-    // console.log(JSON.stringify(query, null, 2));
-
-    // console.log("Response Body...");
-    // console.log(JSON.stringify(response, null, 2));
-
     return response.hits.hits.map((hit) => hit._source);
-  } catch (error) {
-    console.error('Error querying logs:', error);
-    return []; // Return an empty array or handle the error accordingly
   }
+
+  async function ping() {
+    return client.ping();
+  }
+
+  async function close() {
+    return client.close();
+  }
+
+  return { storeLogs, queryLogs, ping, close };
 }
 
-module.exports = {storeLogs, queryLogs};
+const esClient = new Client({
+  node: process.env.ELASTICSEARCH_NODE || 'http://localhost:9200',
+  requestTimeout: Number.parseInt(process.env.ELASTICSEARCH_REQUEST_TIMEOUT_MS || '30000', 10),
+  maxRetries: 2,
+});
+const defaultInterface = createQueryInterface(esClient);
+
+module.exports = {
+  ...defaultInterface,
+  BulkIndexingError,
+  createQueryInterface,
+};
